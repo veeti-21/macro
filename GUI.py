@@ -1,12 +1,12 @@
 """
 MacroGUI.py — Standalone Macro Recorder with global hotkeys and settings saved to:
 %APPDATA%\\MacroGUI\\settings.json
-
-Requires: pynput (same dependency as your macro.py)
 """
 
 import os
 import json
+import tempfile
+import zipfile
 import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -19,7 +19,7 @@ from Macro import (
     start_playback, stop_playback, pause_playback, resume_playback,
     is_recording, is_recording_paused,
     is_playing, is_playback_paused,
-    get_event_count, has_recording,
+    get_event_count, has_recording, get_total_duration,
     save_recording, load_recording,
     set_ignored_hotkeys
 )
@@ -88,7 +88,7 @@ def normalize_name_for_display(name: str) -> str:
 # -----------------------------
 root = tk.Tk()
 root.title("Macro Recorder (Standalone)")
-root.geometry("480x380")
+root.geometry("380x380")
 root.resizable(False, False)
 
 # -----------------------------
@@ -124,10 +124,36 @@ pin_chk.pack(anchor="w")
 lbl_status = ttk.Label(root, text="Ready (0 events)")
 lbl_status.pack(anchor="w", padx=10, pady=(10,6))
 
+# File length label (shows range: 00:00 - MM:SS OR 00:00:00 - HH:MM:SS)
+lbl_length = ttk.Label(root, text="Length: 00:00 - 00:00")
+lbl_length.pack(anchor="w", padx=10, pady=(2,6))
+
 # declare button vars early
 btn_record = None
 btn_play = None
 btn_pause = None
+
+
+def _format_duration_auto(seconds: float) -> str:
+    """Format seconds as MM:SS when < 1 hour, else HH:MM:SS.
+    Examples:
+      44 -> "00:44"
+      125 -> "02:05"
+      3724 -> "01:02:04"
+    """
+    try:
+        s = max(0.0, float(seconds))
+    except Exception:
+        s = 0.0
+    if s < 3600:
+        mins = int(s // 60)
+        secs = int(s % 60)
+        return f"{mins:02d}:{secs:02d}"
+    else:
+        hrs = int(s // 3600)
+        mins = int((s % 3600) // 60)
+        secs = int(s % 60)
+        return f"{hrs:02d}:{mins:02d}:{secs:02d}"
 
 
 
@@ -400,21 +426,65 @@ def save_macro():
     if not has_recording():
         lbl_status.config(text="Nothing to save")
         return
-    path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("Macro JSON","*.json")])
+    path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("Macro ZIP","*.zip"), ("Macro JSON","*.json")])
     if not path:
         return
     try:
-        save_recording(path)
+        _, ext = os.path.splitext(path)
+        ext = ext.lower()
+        if ext == ".zip":
+            # Save to a temporary JSON file then zip it
+            tmp = None
+            try:
+                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
+                tmp.close()
+                save_recording(tmp.name)
+                with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+                    # store with a consistent name inside zip
+                    z.write(tmp.name, arcname="macro.json")
+            finally:
+                if tmp:
+                    try:
+                        os.remove(tmp.name)
+                    except Exception:
+                        pass
+        else:
+            # default: plain JSON
+            save_recording(path)
         lbl_status.config(text=f"Saved {os.path.basename(path)}")
     except Exception as e:
         lbl_status.config(text=f"Save failed: {e}")
 
+
 def load_macro():
-    path = filedialog.askopenfilename(defaultextension=".json", filetypes=[("Macro JSON","*.json")])
+    path = filedialog.askopenfilename(defaultextension=".json", filetypes=[("Macro ZIP","*.zip"), ("Macro JSON","*.json")])
     if not path:
         return
     try:
-        load_recording(path)
+        _, ext = os.path.splitext(path)
+        ext = ext.lower()
+        if ext == ".zip":
+            # open zip and find first .json inside
+            tmp = None
+            try:
+                with zipfile.ZipFile(path, "r") as z:
+                    json_files = [n for n in z.namelist() if n.lower().endswith('.json')]
+                    if not json_files:
+                        raise ValueError("No .json file found inside zip archive")
+                    # extract first JSON to temp file
+                    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
+                    tmp.close()
+                    with z.open(json_files[0]) as fsrc, open(tmp.name, "wb") as fdst:
+                        fdst.write(fsrc.read())
+                    load_recording(tmp.name)
+            finally:
+                if tmp:
+                    try:
+                        os.remove(tmp.name)
+                    except Exception:
+                        pass
+        else:
+            load_recording(path)
         lbl_status.config(text=f"Loaded {os.path.basename(path)}")
     except Exception as e:
         lbl_status.config(text=f"Load failed: {e}")
@@ -439,6 +509,14 @@ def update_status():
     else:
         msg = f"Ready ({get_event_count()} events saved)"
     lbl_status.config(text=msg)
+    # update file length display (start shows hours only if needed)
+    try:
+        total = get_total_duration()
+        end = _format_duration_auto(total)
+        start = "00:00" if total < 3600 else "00:00:00"
+        lbl_length.config(text=f"Length: {start} - {end}")
+    except Exception:
+        pass
     root.after(150, update_status)
 
 # -----------------------------
@@ -528,3 +606,4 @@ root.protocol("WM_DELETE_WINDOW", _on_close)
 
 if __name__ == "__main__":
     root.mainloop()
+

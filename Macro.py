@@ -338,6 +338,15 @@ def has_recording():
     with _events_lock:
         return len(recorded_events) > 0
 
+
+def get_total_duration():
+    """Return the total duration (seconds) of the current recording (0.0 if none)."""
+    with _events_lock:
+        if not recorded_events:
+            return 0.0
+        # find max timestamp
+        return max((ev.get("t", 0.0) for ev in recorded_events), default=0.0)
+
 # Save / Load using JSON
 def save_recording(path):
     """
